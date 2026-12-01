@@ -2,7 +2,7 @@
 
 这份指南面向个人独立部署：自己买一台海外 VPS，用 `sing-box` 搭建一套独享出口，不跟陌生人共用 IP，月费大约 ¥35–50。搭好后端后，你可以**二选一**接入方式（也可以家里用软路由、出门用手机客户端，共用同一台服务器）。
 
-多台电脑和云服务器要互相进终端、断线不丢现场，和代理是两件事，见文末「五、多台电脑和云服务器互相登录」。
+多台电脑和云服务器要互相进终端、断线不丢现场，和代理是两件事，见文末「五、多台电脑和云服务器互相登录」。手机上的 Moshi、Redock、Termux 见「六、手机也进同一套」。
 
 ## 协议与接入方案怎么选
 
@@ -535,3 +535,106 @@ htk()   { ssh "$HOME_MAC" "tmux kill-session -t '${1:?要指定会话名}'"; }
 | 每次 mosh 都自动进 tmux，手机经常被挤掉 | 不需要 | 只有 `gom` 这种明确要保住现场的入口才挂 tmux，普通 mosh 别绑 |
 
 不要把真实 IP、私钥、Tailscale 登录链接写进这个公开仓库。地址只留在各自机器的 shell 配置里。
+
+---
+
+## 六、手机也进同一套（Moshi、Redock、Termux）
+
+第五节的 `gom` 写在电脑的 shell 里。手机没有那份配置，要单独做一次，做完进的是跳板机上同一个 tmux 会话 `main`。
+
+三款工具分工不同：
+
+| 工具 | 装在哪 | 在这套里怎么用 |
+| --- | --- | --- |
+| [Moshi](https://apps.apple.com/app/moshi-ssh-mosh-terminal/id6757859949) | iPhone、iPad | App 里建主机，用自己生成的公钥，协议选 Mosh，再进会话 `main` |
+| [Redock](https://redock.dev/zh) | iPhone、iPad、安卓 | 先用 SSH 钥匙跑通，再把连接方式改成 Mosh，用它自带的 tmux 入口回到 `main` |
+| [Termux](https://termux.dev/) | 安卓 | 手机上就是一个 shell，装好 `mosh` 后可以像电脑一样敲 `gom` |
+
+每台手机单独一把钥匙，备注里写设备名，例如 `moshi-iphone`、`redock-pixel`、`termux-phone`。手机丢了，只从跳板的 `authorized_keys` 删掉那一行。私钥不要导出，也不要几台共用一把。
+
+跳板已经按第五节放行 `TCP 22` 和 UDP `60000:61000`，并装了 `mosh`、`tmux`。手机只连跳板的公网地址，不必在手机上再开 Tailscale。安卓通常同时只能跑一个 VPN，手机已经有代理 VPN 时，不要再装官方 Tailscale App 去抢这个名额。
+
+### 1. 公钥怎么加到跳板
+
+在已经能登录跳板的电脑上执行。尖括号换成你的用户和地址。把手机给的整行公钥贴进去，然后按一次回车，再按 `Ctrl-D`：
+
+```bash
+ssh <跳板用户>@<跳板公网IP> 'mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys'
+```
+
+公钥必须是单独一行，以 `ssh-ed25519` 开头。第一次连接时，手机上看到的主机指纹要和跳板上这一行一致，对上再信任：
+
+```bash
+ssh <跳板用户>@<跳板公网IP> 'ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub'
+```
+
+### 2. Moshi（iPhone / iPad）
+
+1. 打开 Moshi，添加跳板：地址填公网 IP，端口 `22`，用户名填跳板登录名。
+2. 在 Moshi 里新建一把 Ed25519 钥匙，备注写这台设备的名字，复制它显示的公钥。私钥留在手机里。
+3. 按上一小节把公钥追加到跳板，把这台主机的登录方式从密码改成这把钥匙。
+4. 连接协议选 Mosh。先用钥匙连上一次，再切 Mosh。公司网或蜂窝网把 UDP 拦掉时，Mosh 会失败，这时留在 SSH，能进，但切网会掉。
+5. 连上后在 Moshi 的 tmux 列表里选 `main`。没有就新建一个叫 `main` 的会话。之后电脑敲 `gom`、这台手机再打开，进的是同一个现场。
+
+每台 iPhone、iPad 各做一遍。钥匙备注分开，例如 `moshi-iphone`、`moshi-ipad`。
+
+### 3. Redock（iPhone / iPad / 安卓）
+
+官方步骤见 [SSH 认证](https://redock.dev/zh/guide/ssh-keys)、[Mosh](https://redock.dev/zh/guide/mosh)、[tmux](https://redock.dev/zh/guide/tmux)。融进这套时只改这几处：
+
+1. 新建 Host。地址、端口 `22`、用户名与跳板一致。认证选 SSH Key，点 Generate Key，复制公钥，按第 1 小节追加到跳板。
+2. 先用 SSH 连一次，确认不是密码、也不是钥匙口令的问题。
+3. 编辑这个 Host，Connection Mode 改为 Mosh，再连一次。若提示 Mosh fallback，就是 UDP 没通，先看跳板防火墙，不要改钥匙。
+4. 用 Redock 自带的 tmux 入口进入或新建名为 `main` 的会话。长任务放在这个会话里，手机锁屏后回来还在。
+5. 想少打字，做一条 Action 或 Snippet，内容就是：
+
+```bash
+tmux attach -t main 2>/dev/null || tmux new-session -s main
+```
+
+这和电脑上的 `gom` 是同一件事。Redock 没有名为 `gom` 的命令，点这条动作即可。
+
+### 4. Termux（安卓，可以真的敲 gom）
+
+Termux 建议从 [F-Droid](https://f-droid.org/packages/com.termux/) 或 Google Play 装，两处签名不同，不要混装，也不要为了换来源卸掉已有数据。
+
+在 Termux 里：
+
+```bash
+pkg update
+pkg install -y openssh mosh
+ssh-keygen -t ed25519 -C termux-phone
+cat ~/.ssh/id_ed25519.pub
+```
+
+把打出来的那一行按第 1 小节加到跳板。然后写入 `~/.bashrc`（地址换成你的）：
+
+```bash
+JUMP=<跳板用户>@<跳板公网IP>
+
+gom() {
+  termux-wake-lock 2>/dev/null
+  mosh "$JUMP" -- sh -c 'tmux attach -t main 2>/dev/null || tmux new-session -s main'
+}
+```
+
+关掉这个 Termux 会话再开一个，敲 `gom`。应进入跳板的 tmux，`tmux display-message -p '#S'` 显示 `main`。
+
+`termux-wake-lock` 用来在锁屏时尽量保住这条 mosh。它来自单独的 Termux:API 插件，没装时这行会被忽略，`gom` 仍然能连，只是锁屏后系统可能把 Termux 冻住。装了插件再执行一次 `pkg install -y termux-api`。
+
+Termux 里也可以照第五节写 `home`、`work`。那些命令是在跳板的 shell 里敲的，不是在 Termux 本地敲的。本地只需要 `gom`。
+
+### 5. 验收
+
+- [ ] 三台设备各自用自己的公钥登录，密码登录已经关掉之后仍然能进
+- [ ] Moshi、Redock 进的会话名是 `main`
+- [ ] Termux 里敲 `gom` 进同一个 `main`
+- [ ] 手机切一次 Wi-Fi 和蜂窝，Mosh 的画面还在；SSH 对照会掉
+- [ ] 从 `authorized_keys` 删掉其中一行后，只有那一台手机进不去
+
+| 现象 | 处理 |
+| --- | --- |
+| 公钥登录被拒绝 | 看那一行有没有被折断，`~/.ssh` 是不是 `700`，`authorized_keys` 是不是 `600`，用户名是不是跳板系统用户 |
+| App 里 Mosh 失败、SSH 成功 | 跳板 UDP `60000:61000` 或云厂商安全组没放行，或当前网络禁 UDP |
+| Termux 敲 `gom` 没反应 | 新开一个会话再敲。`command -v mosh` 没有输出就是没装上 |
+| 两台手机抢同一个画面 | 正常。都挂在 `main` 上时，后连上的会看到同一块屏幕。要各看各的，就另开一个会话名 |
