@@ -2,6 +2,8 @@
 
 这份指南面向个人独立部署：自己买一台海外 VPS，用 `sing-box` 搭建一套独享出口，不跟陌生人共用 IP，月费大约 ¥35–50。搭好后端后，你可以**二选一**接入方式（也可以家里用软路由、出门用手机客户端，共用同一台服务器）。
 
+多台电脑和云服务器要互相进终端、断线不丢现场，和代理是两件事，见文末「五、多台电脑和云服务器互相登录」。
+
 ## 协议与接入方案怎么选
 
 ### 1. 服务端协议栈（统一由 `sing-box` 单进程托管）
@@ -405,3 +407,131 @@ rules:
 - **绝不公开凭据**：不要把带真实 IP、UUID、密码或 `PublicKey` 的 `vless://` 链接和 YAML 文件上传到公开 GitHub 仓库或公开图床。
 - **妥善保管私钥**：Reality `PrivateKey` 和 `/etc/sing-box/hy2.key` 永远只留在服务器本机，权限保持 `600`。
 - **定期更新**：每隔几周登录服务器运行一次 `sudo apt update && sudo apt upgrade -y`，保持系统安全补丁与 `sing-box` 为较新版本。
+
+---
+
+## 五、多台电脑和云服务器互相登录（断线不丢现场）
+
+上面几节解决的是「流量从哪出去」。这一节解决的是「人在手机、家里、公司、云服务器之间，怎么进同一套终端」。命令名可以自己起，下面用 `gom`、`home`、`work` 举例。
+
+三条路，按你人在哪选：
+
+| 你在哪 | 怎么进 | 断网会怎样 |
+| --- | --- | --- |
+| 电脑已经在 Tailscale 内网里 | 直接 `ssh` 对方的 Tailscale 地址 | 普通 SSH，断了就掉 |
+| 手机在国内，Tailscale 中继连不上 | 先到一台国内跳板机，再由跳板进其他机器 | 用普通 SSH 会掉；用下面的 `gom` 不掉 |
+| 网很抖（地铁、公司无线） | `gom`：mosh 进跳板，并挂上同一个 tmux | 网络回来后，现场还在 |
+
+`gom` 并不在机器之间跳。它只做一件事：用 mosh 进跳板机，接上名为 `main` 的 tmux；没有就新建。真正进家里或公司那台电脑，是进了跳板之后再敲短命令。
+
+### 1. 每台机器做一次
+
+1. 所有要互访的电脑、跳板、海外 VPS 装 [Tailscale](https://tailscale.com/)，登同一个账号。跳板也要进这张网，否则它到不了只开内网的电脑。
+2. 每台生成自己的钥匙，只把公钥互相写进 `~/.ssh/authorized_keys`。私钥不要拷来拷去。Mac 要打开「系统设置 → 通用 → 共享 → 远程登录」。
+3. 公钥登录试通之后，再关密码登录。云厂商控制台留着，防止钥匙配错把自己锁在外面。
+4. 装 `mosh` 和 `tmux`。Mac 用 Homebrew 时，给 mosh 写死服务端路径，否则远程登录时找不到：
+
+```bash
+mosh <用户>@<地址> --server=/opt/homebrew/bin/mosh-server
+```
+
+5. 海外机器的 SSH 不要对公网开放。防火墙默认拒绝入站，只放行两处的 `TCP 22`：Tailscale 网卡，以及跳板机的公网 IP。跳板机自己还要放行 mosh 的 UDP（默认 `60000:61000`），因为 `gom` 是从公网进来的。
+
+```bash
+# 海外机器上
+sudo ufw allow in on tailscale0 to any port 22 proto tcp
+sudo ufw allow from <跳板公网IP> to any port 22 proto tcp
+sudo ufw default deny incoming
+sudo ufw enable
+
+# 只在跳板机上，给 gom 用
+sudo ufw allow 22/tcp
+sudo ufw allow 60000:61000/udp
+```
+
+### 2. 在自己常用的电脑上写短命令
+
+把下面放进 `~/.zshrc`（Windows 的 Git Bash、安卓 Termux 的 `~/.bashrc` 同样能用）。尖括号里换成你自己的用户名和地址：
+
+```bash
+JUMP=<跳板用户>@<跳板公网IP>
+HOME_MAC=<家里用户>@<家里的 Tailscale IP>
+WORK_MAC=<另一台用户>@<另一台的 Tailscale IP>
+
+alias jump="ssh $JUMP"
+alias home="ssh $HOME_MAC"
+alias work="ssh $WORK_MAC"
+
+# 网不稳时进跳板，回到同一个 tmux。没有 main 就新建。
+gom() {
+  mosh "$JUMP" -- sh -c 'tmux attach -t main 2>/dev/null || tmux new-session -s main'
+}
+```
+
+本机自己管 tmux，可以用这几个短命令：
+
+```bash
+alias t=tmux
+ta() { tmux attach ${1:+-t "$1"} || tmux new-session ${1:+-s "$1"}; }
+tn() { tmux new-session -s "${1:?要给会话起个名字}"; }
+tl() { tmux list-sessions; }
+tk() { tmux kill-session -t "${1:?要指定会话名}"; }
+```
+
+手机 SSH 客户端连不上 Tailscale 时，用跳板转一次。`~/.ssh/config`：
+
+```
+Host jump
+  HostName <跳板公网IP>
+  User <跳板用户>
+
+Host home
+  HostName <家里的 Tailscale IP>
+  User <家里用户>
+  ProxyJump jump
+```
+
+电脑自己已经在 Tailscale 里时，把 `ProxyJump` 那行拿掉，直接连，少绕一跳。
+
+### 3. 在跳板机上写「进某一台」的命令
+
+跳板机的 `~/.bashrc` 里，每台机器抄一组。下面以家里那台为例，前缀用 `h`。另一台把 `h` 换成 `w`，地址换成那一台。
+
+```bash
+HOME_MAC=<家里用户>@<家里的 Tailscale IP>
+MOSH_SERVER=/opt/homebrew/bin/mosh-server   # Linux 上改成 mosh-server 的实际路径
+
+home()  { ssh -t "$HOME_MAC"; }
+mhome() { mosh "$HOME_MAC" --server="$MOSH_SERVER"; }
+ht()    { ssh -t "$HOME_MAC" "tmux new-session -s ${1:-main}"; }
+hta()   { ssh -t "$HOME_MAC" "tmux attach -t '${1:-main}' || tmux new-session -s '${1:-main}'"; }
+htn()   { ssh -t "$HOME_MAC" "tmux new-session -s '${1:?要给会话起个名字}'"; }
+htl()   { ssh "$HOME_MAC" "tmux list-sessions"; }
+htk()   { ssh "$HOME_MAC" "tmux kill-session -t '${1:?要指定会话名}'"; }
+```
+
+常用顺序：手机或任何一台电脑敲 `gom`，进跳板的 `main`。然后在跳板里敲 `hta` 接回家里那台已有的 tmux，或 `htn 名字` 新开一个。人换到另一台电脑，再敲一次 `gom`，进的是同一个跳板现场。
+
+目录跳转不必做进这套命令。对方装了 [zoxide](https://github.com/ajeetdsouza/zoxide) 的话，在跳板里 `ssh` 过去执行 `z 关键词` 即可。
+
+### 4. 验收
+
+在每一台发起方上各做一遍，不要用一台成功代表全部成功：
+
+- [ ] `ssh` 对方 Tailscale 地址，能执行 `hostname`
+- [ ] 跳板机上敲 `home`、`hta`，能进对方的 tmux
+- [ ] 拔掉 Wi-Fi 再连上，`gom` 里的输入还在；普通 `ssh` 对照一下，确认掉线的是 SSH 不是 mosh
+- [ ] `tmux list-sessions` 能看到 `main`
+
+### 5. 踩过的坑
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| `tailscale ping` 通，SSH 一直卡住 | ping 是 Tailscale 自己在答，不代表 22 端口通 | 用 `nc -vz <Tailscale IP> 22` 或直接 SSH 测。一台机器不要同时跑两个 Tailscale（例如图形版再加一个命令行版），会有两个地址，写死的那个可能是死的 |
+| `gom` 报 `No route to host` | mosh 第一步仍要连跳板的 `TCP 22`，这一步就失败了 | 先查本机到跳板的网络，不要去改 tmux |
+| mosh 连上马上断，或一直等 UDP | 跳板没放行 UDP `60000:61000`，或当前 Wi-Fi 禁了 UDP | 放行端口；公司网禁 UDP 时退回 `ssh` 进跳板，能进但断网会掉 |
+| 远程敲 `tmux` 说找不到命令 | 非交互 SSH 没有 Homebrew 的路径 | 命令里写全路径，例如 `/opt/homebrew/bin/tmux` |
+| `tmux` 报 `server exited unexpectedly` | 服务已经死了，套接字还留着 | 确认没有要留的现场后，再结束那个 tmux 进程并删掉套接字。这一步会清掉这台机器上所有 tmux 会话 |
+| 每次 mosh 都自动进 tmux，手机经常被挤掉 | 不需要 | 只有 `gom` 这种明确要保住现场的入口才挂 tmux，普通 mosh 别绑 |
+
+不要把真实 IP、私钥、Tailscale 登录链接写进这个公开仓库。地址只留在各自机器的 shell 配置里。
